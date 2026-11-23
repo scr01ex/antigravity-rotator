@@ -254,187 +254,8 @@ def cmd_remove(name: str) -> None:
     print(f"[OK] Account '{name}' removed.")
 
 
-def parse_available_models(payload: dict) -> dict:
-    """
-    Extract normalized model entries and selector IDs from Cloud Code
-    /v1internal:fetchAvailableModels JSON payload.
-    """
-    if not isinstance(payload, dict):
-        return {"models": [], "selector_ids": [], "top_keys": []}
-
-    selector_ids = []
-    for sort_block in payload.get("agentModelSorts") or []:
-        if not isinstance(sort_block, dict):
-            continue
-        for group in sort_block.get("groups") or []:
-            if not isinstance(group, dict):
-                continue
-            for mid in group.get("modelIds") or []:
-                if isinstance(mid, str) and mid not in selector_ids:
-                    selector_ids.append(mid)
-
-    selector_set = set(selector_ids)
-    parsed = []
-    seen_ids = set()
-
-    raw_models = payload.get("models")
-    if not raw_models:
-        raw_models = payload.get("availableModels")
-
-    if isinstance(raw_models, dict):
-        for model_id, meta in raw_models.items():
-            if not isinstance(meta, dict):
-                meta = {}
-            quota = meta.get("quotaInfo") if isinstance(meta.get("quotaInfo"), dict) else {}
-            display_name = meta.get("displayName") or meta.get("name") or meta.get("model") or model_id
-            parsed.append({
-                "id": str(model_id),
-                "display_name": str(display_name),
-                "remaining_fraction": quota.get("remainingFraction"),
-                "reset_time": quota.get("resetTime"),
-                "in_selector": (model_id in selector_set) if selector_set else True,
-            })
-            seen_ids.add(str(model_id))
-    elif isinstance(raw_models, list):
-        for item in raw_models:
-            if isinstance(item, str):
-                model_id = item
-                meta = {}
-            elif isinstance(item, dict):
-                model_id = (
-                    item.get("id")
-                    or item.get("modelId")
-                    or item.get("model")
-                    or item.get("name")
-                    or ""
-                )
-                meta = item
-            else:
-                continue
-            if not model_id:
-                continue
-            quota = meta.get("quotaInfo") if isinstance(meta.get("quotaInfo"), dict) else {}
-            display_name = meta.get("displayName") or meta.get("model") or model_id
-            parsed.append({
-                "id": str(model_id),
-                "display_name": str(display_name),
-                "remaining_fraction": quota.get("remainingFraction"),
-                "reset_time": quota.get("resetTime"),
-                "in_selector": (model_id in selector_set) if selector_set else True,
-            })
-            seen_ids.add(str(model_id))
-
-    for mid in selector_ids:
-        if mid not in seen_ids:
-            parsed.append({
-                "id": mid,
-                "display_name": mid,
-                "remaining_fraction": None,
-                "reset_time": None,
-                "in_selector": True,
-            })
-
-    return {
-        "models": parsed,
-        "selector_ids": selector_ids,
-        "top_keys": list(payload.keys()),
-    }
-
-
-def summarize_model_families(models: list[dict]) -> str:
-    """Build a concise summary of Gemini 4 / Orchestrator / Claude 5.5 availability."""
-    if not models:
-        return "no models parsed"
-
-    visible = [m for m in models if m.get("in_selector", True)]
-    haystacks = [
-        f"{m.get('id', '')} {m.get('display_name', '')}".lower()
-        for m in models
-    ]
-
-    def _has(*needles: str) -> bool:
-        return any(all(n in h for n in needles) for h in haystacks)
-
-    g4_parts = []
-    if _has("neon") and not all("orchestrator" in h for h in haystacks if "neon" in h):
-        g4_parts.append("Neon")
-    if _has("hydrogen"):
-        g4_parts.append("Hydrogen")
-    if _has("argon") and not all("orchestrator" in h for h in haystacks if "argon" in h):
-        g4_parts.append("Argon")
-    if _has("carbon"):
-        g4_parts.append("Carbon")
-
-    orch = _has("orchestrator")
-    claude55 = _has("opus", "5.5") or _has("opus-5-5") or _has("sonnet", "5.5") or _has("sonnet-5-5")
-    g38 = _has("3.8") or _has("3-8")
-
-    tags = []
-    if g4_parts:
-        tags.append("Gemini 4 [" + ", ".join(g4_parts) + "]")
-    else:
-        tags.append("NO Gemini 4")
-    if orch:
-        tags.append("Orchestrator")
-    if claude55:
-        tags.append("Claude 5.5")
-    if g38:
-        tags.append("Gemini 3.8")
-
-    selector_count = len(visible) if visible else len(models)
-    return f"{selector_count} selector/{len(models)} total: " + " | ".join(tags)
-
-
-def fetch_account_tier_and_project(token: str) -> tuple[Optional[str], Optional[str]]:
-    """
-    Query /v1internal:loadCodeAssist to resolve the account's Cloud Code
-    project ID and subscription tier name/id without mutating account state.
-    """
-    url = f"{UPSTREAM_URL}/v1internal:loadCodeAssist"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "User-Agent": "AntigravityRotator/1.0",
-            "Content-Type": "application/json",
-        },
-        data=json.dumps({"metadata": {"ideType": "ANTIGRAVITY"}}).encode("utf-8"),
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            if resp.status != 200:
-                return None, None
-            data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
-    except Exception:
-        return None, None
-
-    if not isinstance(data, dict):
-        return None, None
-
-    project = data.get("cloudaicompanionProject")
-    if isinstance(project, dict):
-        project = project.get("id") or project.get("projectId")
-    if not isinstance(project, str) or not project:
-        project = None
-
-    tier_obj = data.get("paidTier") or data.get("currentTier")
-    tier_label = None
-    if isinstance(tier_obj, dict):
-        tier_label = tier_obj.get("name") or tier_obj.get("id")
-    elif isinstance(tier_obj, str):
-        tier_label = tier_obj
-
-    return project, tier_label
-
-
-def cmd_test(show_models: bool = False, show_all: bool = False, target_name: Optional[str] = None) -> None:
+def cmd_test() -> None:
     accounts = load_accounts()
-    if target_name:
-        accounts = [a for a in accounts if a.get("name") == target_name]
-        if not accounts:
-            print(f"[WARN] Account '{target_name}' not found.")
-            return
-
     if not accounts:
         print("[WARN] No accounts available to test.")
         return
@@ -450,9 +271,6 @@ def cmd_test(show_models: bool = False, show_all: bool = False, target_name: Opt
             print("FAILED (Token refresh failed)")
             continue
 
-        project_id, tier_label = fetch_account_tier_and_project(token)
-        req_body = json.dumps({"project": project_id}).encode("utf-8") if project_id else b"{}"
-
         test_url = f"{UPSTREAM_URL}/v1internal:fetchAvailableModels"
         req = urllib.request.Request(
             test_url,
@@ -461,34 +279,13 @@ def cmd_test(show_models: bool = False, show_all: bool = False, target_name: Opt
                 "User-Agent": "AntigravityRotator/1.0",
                 "Content-Type": "application/json",
             },
-            data=req_body,
+            data=b"{}",
         )
 
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
-                raw_body = resp.read().decode("utf-8", errors="replace")
                 if resp.status == 200:
-                    try:
-                        payload = json.loads(raw_body) if raw_body else {}
-                    except json.JSONDecodeError:
-                        payload = {}
-                    parsed_info = parse_available_models(payload)
-                    models = parsed_info["models"]
-                    summary = summarize_model_families(models)
-                    tier_tag = f"[{tier_label}] " if tier_label else ""
-                    print(f"OK (HTTP 200) {tier_tag}-> {summary}")
-                    if not models and parsed_info["top_keys"]:
-                        print(f"     [DEBUG] Empty model parse; payload keys: {parsed_info['top_keys']}")
-                    if (show_models or show_all) and models:
-                        display_list = models if show_all else ([m for m in models if m.get("in_selector", True)] or models)
-                        for m in display_list:
-                            rem = m.get("remaining_fraction")
-                            quota_str = f" [quota: {rem * 100:.0f}%]" if isinstance(rem, (int, float)) else ""
-                            hidden_str = " [non-selector]" if show_all and not m.get("in_selector", True) else ""
-                            disp = m.get("display_name")
-                            mid = m.get("id")
-                            label = f"{disp} ({mid})" if disp and disp != mid else mid
-                            print(f"     - {label}{quota_str}{hidden_str}")
+                    print("OK (HTTP 200)")
                 else:
                     print(f"WARN (HTTP {resp.status})")
         except urllib.error.HTTPError as e:
@@ -499,14 +296,7 @@ def cmd_test(show_models: bool = False, show_all: bool = False, target_name: Opt
         except Exception as e:
             print(f"FAILED ({e})")
 
-    if target_name:
-        # Preserve full account list on disk when testing a subset
-        all_accounts = load_accounts()
-        updated_map = {a.get("name"): a for a in accounts}
-        merged = [updated_map.get(a.get("name"), a) for a in all_accounts]
-        save_accounts(merged)
-    else:
-        save_accounts(accounts)
+    save_accounts(accounts)
 
 
 def configure_ide(silent: bool = False) -> None:
@@ -587,9 +377,9 @@ def print_help() -> None:
   python3 account_manager.py login <name>       - Authenticate new account via browser
   python3 account_manager.py import-ide <name>   - Import current account from Antigravity IDE
   python3 account_manager.py import-cli <name>   - Import current account from Antigravity CLI
-  python3 account_manager.py list                       - List all registered accounts and status
-  python3 account_manager.py test [--models] [--all] [name] - Validate tokens, tier, and available models
-  python3 account_manager.py reset [name]               - Reset cooldown for one or all accounts
+  python3 account_manager.py list               - List all registered accounts and status
+  python3 account_manager.py test               - Validate API token connectivity for all accounts
+  python3 account_manager.py reset [name]       - Reset cooldown for one or all accounts
   python3 account_manager.py remove <name>      - Remove account from pool
   python3 account_manager.py configure-ide      - Configure Antigravity IDE to route via proxy
   python3 account_manager.py unconfigure-ide    - Revert Antigravity IDE settings to default
@@ -619,11 +409,7 @@ if __name__ == "__main__":
     elif cmd == "remove" and len(sys.argv) > 2:
         cmd_remove(sys.argv[2])
     elif cmd == "test":
-        args = sys.argv[2:]
-        show_models = any(arg in ("--models", "-m", "--verbose", "-v") for arg in args)
-        show_all = any(arg in ("--all", "-a") for arg in args)
-        target_acc = next((arg for arg in args if not arg.startswith("-")), None)
-        cmd_test(show_models=show_models, show_all=show_all, target_name=target_acc)
+        cmd_test()
     elif cmd == "configure-ide":
         cmd_configure_ide()
     elif cmd == "unconfigure-ide":
