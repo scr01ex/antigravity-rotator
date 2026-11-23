@@ -68,9 +68,11 @@ List all configured accounts and cooldown statuses:
 python3 account_manager.py list
 ```
 
-Validate API connectivity and token health against Google Cloud Code:
+Validate API connectivity, token health, subscription tier, and available models against Google Cloud Code:
 ```bash
 python3 account_manager.py test
+python3 account_manager.py test --models
+python3 account_manager.py test --all
 ```
 
 ---
@@ -113,7 +115,7 @@ run.bat stop     :: Stop daemon (PowerShell: .\run.bat stop)
 | `python3 account_manager.py import-ide <name>` | Import credentials from active Antigravity session |
 | `python3 account_manager.py import-cli <name>` | Import credentials from Antigravity CLI |
 | `python3 account_manager.py list` | List accounts, sources, and cooldown timers |
-| `python3 account_manager.py test` | Validate tokens and upstream API status |
+| `python3 account_manager.py test [--models] [--all] [name]` | Validate tokens, subscription tier, and available models per account |
 | `python3 account_manager.py reset [name]` | Reset cooldown for one or all accounts |
 | `python3 account_manager.py remove <name>` | Remove account from pool |
 | `python3 account_manager.py configure-ide` | Configure Antigravity `settings.json` to route via proxy |
