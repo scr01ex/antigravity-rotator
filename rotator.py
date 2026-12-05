@@ -16,7 +16,7 @@ from logging.handlers import RotatingFileHandler
 from typing import Optional, Union
 
 from account_manager import configure_ide, unconfigure_ide
-from auth import load_accounts, save_accounts, refresh_account_token
+from auth import load_accounts, save_accounts, refresh_account_token, extract_validation_url
 from config import (
     HOST, PORT, UPSTREAM_URL, COOLDOWN_SECONDS, COOLDOWN_BUFFER_SECONDS,
     UPSTREAM_TIMEOUT, LOG_FILE, LOG_MAX_BYTES, LOG_BACKUP_COUNT,
@@ -257,6 +257,7 @@ class AccountPool:
         account_name: str,
         cooldown_seconds: Optional[float] = None,
         reason: Optional[str] = None,
+        validation_url: Optional[str] = None,
     ) -> None:
         if cooldown_seconds is None:
             cooldown_seconds = float(COOLDOWN_SECONDS)
@@ -269,7 +270,20 @@ class AccountPool:
             for acc in accounts:
                 if acc.get("name") == account_name:
                     acc["cooldown_until"] = until_time
-                    if reason and any(k in reason.lower() for k in ("401", "403", "verification", "unauthenticated", "refresh")):
+                    is_non_quota = bool(
+                        reason and any(k in reason.lower() for k in ("401", "403", "verification", "unauthenticated", "refresh"))
+                    )
+                    if validation_url:
+                        acc["cooldown_reason"] = "verification"
+                        acc["validation_url"] = validation_url
+                    elif is_non_quota:
+                        acc["cooldown_reason"] = "verification" if ("403" in reason or "verification" in reason.lower()) else "auth"
+                        acc.pop("validation_url", None)
+                    else:
+                        acc["cooldown_reason"] = "quota"
+                        acc.pop("validation_url", None)
+
+                    if is_non_quota:
                         logger.warning(
                             "Account '%s' %s. Cooldown set to %ds (until %s)",
                             account_name,
@@ -433,7 +447,10 @@ class RotatorProxyHandler(BaseHTTPRequestHandler):
                         cooldown_sec = parse_quota_reset_delay(err_preview)
                         pool.mark_cooldown(acc_name, cooldown_seconds=cooldown_sec)
                     else:
-                        pool.mark_cooldown(acc_name, reason=cooldown_reason)
+                        val_url = extract_validation_url(err_preview) if resp.status == 403 else None
+                        if val_url:
+                            logger.warning("Account '%s' verification URL: %s", acc_name, val_url)
+                        pool.mark_cooldown(acc_name, reason=cooldown_reason, validation_url=val_url)
                     conn.close()
 
                     notify_desktop("Antigravity Rotator", notify_msg)

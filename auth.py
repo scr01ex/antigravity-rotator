@@ -10,7 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from config import ACCOUNTS_FILE, IDE_USER_DIR, OAUTH_CLIENTS, OAUTH_TOKEN_URL
 
@@ -57,6 +57,71 @@ def parse_jwt_email(id_token: str) -> str:
     except Exception:
         pass
     return ""
+
+
+def extract_validation_url(payload: Union[str, bytes, dict]) -> Optional[str]:
+    """Extract a Google verification URL from an API response or error payload."""
+    data = None
+    raw_text = ""
+
+    if isinstance(payload, dict):
+        data = payload
+    else:
+        raw_text = payload.decode("utf-8", errors="ignore") if isinstance(payload, bytes) else str(payload or "")
+        raw_text = raw_text.strip()
+        if not raw_text:
+            return None
+        try:
+            parsed = json.loads(raw_text)
+            if isinstance(parsed, dict):
+                data = parsed
+        except (json.JSONDecodeError, TypeError, ValueError):
+            data = None
+
+    if isinstance(data, dict):
+        detail_lists = []
+        err = data.get("error")
+        if isinstance(err, dict) and isinstance(err.get("details"), list):
+            detail_lists.append(err["details"])
+        if isinstance(data.get("details"), list):
+            detail_lists.append(data["details"])
+
+        for details in detail_lists:
+            for item in details:
+                if not isinstance(item, dict):
+                    continue
+                meta = item.get("metadata")
+                if isinstance(meta, dict):
+                    url = meta.get("validation_url") or meta.get("validationUrl")
+                    if isinstance(url, str) and url.startswith("http"):
+                        return url
+                links = item.get("links")
+                if isinstance(links, list):
+                    for link in links:
+                        if not isinstance(link, dict):
+                            continue
+                        url = link.get("url")
+                        desc = str(link.get("description", "")).lower()
+                        if isinstance(url, str) and url.startswith("http") and (
+                            "verify" in desc or "accounts.google.com" in url
+                        ):
+                            return url
+
+        tiers = data.get("ineligibleTiers")
+        if isinstance(tiers, list):
+            for tier in tiers:
+                if not isinstance(tier, dict):
+                    continue
+                url = tier.get("validationUrl") or tier.get("validation_url")
+                if isinstance(url, str) and url.startswith("http"):
+                    return url
+
+    if raw_text:
+        match = re.search(r"https://accounts\.google\.com/[^\s\"'<>]+", raw_text)
+        if match:
+            return match.group(0)
+
+    return None
 
 
 def refresh_account_token(account: dict) -> bool:

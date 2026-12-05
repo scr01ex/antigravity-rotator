@@ -114,6 +114,7 @@ run.bat stop     :: Stop daemon (PowerShell: .\run.bat stop)
 | `python3 account_manager.py import-cli <name>` | Import credentials from Antigravity CLI |
 | `python3 account_manager.py list` | List accounts, sources, and cooldown timers |
 | `python3 account_manager.py test` | Validate tokens and upstream API status |
+| `python3 account_manager.py verify [name]` | Probe account, open Google verification URL in browser, and reactivate |
 | `python3 account_manager.py reset [name]` | Reset cooldown for one or all accounts |
 | `python3 account_manager.py remove <name>` | Remove account from pool |
 | `python3 account_manager.py configure-ide` | Configure Antigravity `settings.json` to route via proxy |
