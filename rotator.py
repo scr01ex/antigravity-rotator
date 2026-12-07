@@ -20,6 +20,7 @@ from auth import load_accounts, save_accounts, refresh_account_token, extract_va
 from config import (
     HOST, PORT, UPSTREAM_URL, COOLDOWN_SECONDS, COOLDOWN_BUFFER_SECONDS,
     UPSTREAM_TIMEOUT, LOG_FILE, LOG_MAX_BYTES, LOG_BACKUP_COUNT,
+    GENERATE_CONTENT_EXCLUDE_ACCOUNTS, parse_account_list,
 )
 
 _log_formatter = logging.Formatter(
@@ -366,15 +367,26 @@ class RotatorProxyHandler(BaseHTTPRequestHandler):
         upstream_host = upstream_parsed.hostname
         upstream_port = upstream_parsed.port or (443 if upstream_parsed.scheme == "https" else 80)
 
-        attempted_accounts = set()
-        max_attempts = max(1, len(load_accounts()))
         clean_path = req_path.split("?")[0]
+        excluded_accounts = set(parse_account_list(self.headers.get("X-Rotator-Exclude-Accounts", "")))
+        if clean_path.lower() == "/v1internal:generatecontent":
+            excluded_accounts.update(GENERATE_CONTENT_EXCLUDE_ACCOUNTS)
+
+        attempted_accounts = set(excluded_accounts)
+        max_attempts = max(1, len(load_accounts()))
         req_start_time = time.time()
         headers_sent = False
 
         headers_to_send = {}
         for k, v in self.headers.items():
-            if k.lower() not in ("host", "authorization", "content-length", "transfer-encoding", "connection"):
+            if k.lower() not in (
+                "host",
+                "authorization",
+                "content-length",
+                "transfer-encoding",
+                "connection",
+                "x-rotator-exclude-accounts",
+            ):
                 headers_to_send[k] = v
 
         headers_to_send["Host"] = upstream_host

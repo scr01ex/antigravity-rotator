@@ -33,10 +33,17 @@ COOLDOWN_SECONDS = int(os.getenv("COOLDOWN_SECONDS", "1800"))
 COOLDOWN_BUFFER_SECONDS = int(os.getenv("COOLDOWN_BUFFER_SECONDS", "20"))
 UPSTREAM_TIMEOUT = int(os.getenv("UPSTREAM_TIMEOUT", "120"))
 
+def parse_account_list(raw_value: str) -> frozenset[str]:
+    return frozenset(item.strip() for item in raw_value.split(",") if item.strip())
+
+
 ACCOUNTS_FILE = Path(os.getenv("ACCOUNTS_FILE", str(BASE_DIR / "accounts.json"))).resolve()
 LOG_FILE = Path(os.getenv("ROTATOR_LOG_FILE", str(BASE_DIR / "rotator.log"))).resolve()
 LOG_MAX_BYTES = int(os.getenv("ROTATOR_LOG_MAX_BYTES", str(5 * 1024 * 1024)))
 LOG_BACKUP_COUNT = int(os.getenv("ROTATOR_LOG_BACKUP_COUNT", "2"))
+GENERATE_CONTENT_EXCLUDE_ACCOUNTS = parse_account_list(
+    os.getenv("GENERATE_CONTENT_EXCLUDE_ACCOUNTS", "")
+)
 
 def get_ide_user_dir() -> Path:
     if sys.platform == "win32":
