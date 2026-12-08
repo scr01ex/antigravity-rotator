@@ -37,13 +37,86 @@ def parse_account_list(raw_value: str) -> frozenset[str]:
     return frozenset(item.strip() for item in raw_value.split(",") if item.strip())
 
 
+def parse_ordered_account_list(raw_value: str) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in raw_value.split(","):
+        clean = item.strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            ordered.append(clean)
+    return ordered
+
+
 ACCOUNTS_FILE = Path(os.getenv("ACCOUNTS_FILE", str(BASE_DIR / "accounts.json"))).resolve()
+ROUTING_FILE = Path(os.getenv("ROUTING_FILE", str(BASE_DIR / "routing.json"))).resolve()
 LOG_FILE = Path(os.getenv("ROTATOR_LOG_FILE", str(BASE_DIR / "rotator.log"))).resolve()
 LOG_MAX_BYTES = int(os.getenv("ROTATOR_LOG_MAX_BYTES", str(5 * 1024 * 1024)))
 LOG_BACKUP_COUNT = int(os.getenv("ROTATOR_LOG_BACKUP_COUNT", "2"))
+
+IDE_INCLUDE_ACCOUNTS = parse_account_list(os.getenv("IDE_INCLUDE_ACCOUNTS", ""))
+IDE_EXCLUDE_ACCOUNTS = parse_account_list(os.getenv("IDE_EXCLUDE_ACCOUNTS", ""))
+GENERATE_CONTENT_INCLUDE_ACCOUNTS = parse_account_list(
+    os.getenv("GENERATE_CONTENT_INCLUDE_ACCOUNTS", "")
+)
 GENERATE_CONTENT_EXCLUDE_ACCOUNTS = parse_account_list(
     os.getenv("GENERATE_CONTENT_EXCLUDE_ACCOUNTS", "")
 )
+
+
+def _normalize_routing_list(val) -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, str):
+        return parse_ordered_account_list(val)
+    if isinstance(val, (list, tuple, set, frozenset)):
+        return parse_ordered_account_list(",".join(str(x) for x in val))
+    return []
+
+
+def load_routing_overrides(routing_path: Path = ROUTING_FILE) -> dict:
+    if not routing_path.is_file():
+        return {}
+    try:
+        import json
+
+        data = json.loads(routing_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_routing_overrides(data: dict, routing_path: Path = ROUTING_FILE) -> None:
+    import json
+
+    cleaned = {
+        k: _normalize_routing_list(v)
+        for k, v in data.items()
+        if k in ("ide_include", "ide_exclude", "api_include", "api_exclude") and v is not None
+    }
+    if not cleaned:
+        if routing_path.exists():
+            routing_path.unlink()
+        return
+    routing_path.parent.mkdir(parents=True, exist_ok=True)
+    routing_path.write_text(json.dumps(cleaned, indent=2) + "\n", encoding="utf-8")
+
+
+def get_effective_routing(routing_path: Path = ROUTING_FILE) -> dict[str, frozenset[str]]:
+    """Return effective include/exclude sets combining `.env` defaults with `routing.json` overrides."""
+    overrides = load_routing_overrides(routing_path)
+
+    def _pick(override_key: str, env_default: frozenset[str]) -> frozenset[str]:
+        if override_key in overrides and overrides[override_key] is not None:
+            return frozenset(_normalize_routing_list(overrides[override_key]))
+        return env_default
+
+    return {
+        "ide_include": _pick("ide_include", IDE_INCLUDE_ACCOUNTS),
+        "ide_exclude": _pick("ide_exclude", IDE_EXCLUDE_ACCOUNTS),
+        "api_include": _pick("api_include", GENERATE_CONTENT_INCLUDE_ACCOUNTS),
+        "api_exclude": _pick("api_exclude", GENERATE_CONTENT_EXCLUDE_ACCOUNTS),
+    }
 
 def get_ide_user_dir() -> Path:
     if sys.platform == "win32":

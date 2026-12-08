@@ -1,5 +1,6 @@
 # Sensitive credentials and tokens
 accounts.json
+routing.json
 *.json.bak
 .env
 .env.local

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import http.server
 import json
 import socket
@@ -26,6 +27,11 @@ from config import (
     IDE_SETTINGS_FILE,
     OAUTH_CLIENTS,
     OAUTH_TOKEN_URL,
+    ROUTING_FILE,
+    get_effective_routing,
+    load_routing_overrides,
+    parse_ordered_account_list,
+    save_routing_overrides,
 )
 
 
@@ -251,9 +257,92 @@ def cmd_list() -> None:
 
         print(header_fmt.format(name, email, src, status, cooldown_str))
     print("-" * 80)
+    print_routing_summary()
     if needs_verify:
         print(f"[TIP] Verification required for: {', '.join(needs_verify)}")
         print("      Run: python3 account_manager.py verify <name>")
+
+
+def _resolve_pool_names(
+    accounts: list[dict],
+    include_set: frozenset[str],
+    exclude_set: frozenset[str],
+) -> list[str]:
+    resolved: list[str] = []
+    for a in accounts:
+        name = a.get("name")
+        if not name:
+            continue
+        if include_set and name not in include_set:
+            continue
+        if name in exclude_set:
+            continue
+        resolved.append(name)
+    return resolved
+
+
+def print_routing_summary() -> None:
+    accounts = load_accounts()
+    routing = get_effective_routing()
+    ide_names = _resolve_pool_names(accounts, routing["ide_include"], routing["ide_exclude"])
+    api_names = _resolve_pool_names(accounts, routing["api_include"], routing["api_exclude"])
+    ide_str = ", ".join(ide_names) if ide_names else "none"
+    api_str = ", ".join(api_names) if api_names else "none"
+    print(f"[ROUTING] IDE -> [{ide_str}] | API (generateContent) -> [{api_str}]")
+
+
+def cmd_route(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="account_manager.py route",
+        description="View or update live per-endpoint account routing pools (stored in routing.json).",
+    )
+    parser.add_argument("--ide", default=None, help="Accounts allowed for IDE (e.g. acc3,acc4 or 'all').")
+    parser.add_argument("--ide-exclude", default=None, help="Accounts excluded from IDE (or 'none').")
+    parser.add_argument("--api", default=None, help="Accounts allowed for /v1internal:generateContent (or 'all').")
+    parser.add_argument("--api-exclude", default=None, help="Accounts excluded from /v1internal:generateContent (or 'none').")
+    parser.add_argument("--reset", action="store_true", help="Remove routing.json overrides and revert to .env.")
+    parser.add_argument("--show", action="store_true", help="Print current routing configuration.")
+    args = parser.parse_args(argv)
+
+    def _parse_arg(val: str) -> list[str]:
+        low = val.strip().lower()
+        if low in ("all", "any", "none", "clear", ""):
+            return []
+        return parse_ordered_account_list(val)
+
+    changed = False
+    if args.reset:
+        save_routing_overrides({})
+        print(f"[OK] Routing overrides cleared ({ROUTING_FILE.name} removed); using .env defaults.")
+        changed = True
+    else:
+        overrides = load_routing_overrides()
+        if args.ide is not None:
+            overrides["ide_include"] = _parse_arg(args.ide)
+            changed = True
+        if args.ide_exclude is not None:
+            overrides["ide_exclude"] = _parse_arg(args.ide_exclude)
+            changed = True
+        if args.api is not None:
+            overrides["api_include"] = _parse_arg(args.api)
+            changed = True
+        if args.api_exclude is not None:
+            overrides["api_exclude"] = _parse_arg(args.api_exclude)
+            changed = True
+
+        if changed:
+            save_routing_overrides(overrides)
+            print(f"[OK] Live routing updated in {ROUTING_FILE} (takes effect immediately without restart).")
+
+    routing = get_effective_routing()
+    overrides_now = load_routing_overrides()
+    source_tag = f"live ({ROUTING_FILE.name})" if overrides_now else ".env defaults"
+    print(f"[ROUTING CONFIG] Source: {source_tag}")
+    print(f"  IDE include : {', '.join(sorted(routing['ide_include'])) or '(all)'}")
+    print(f"  IDE exclude : {', '.join(sorted(routing['ide_exclude'])) or '(none)'}")
+    print(f"  API include : {', '.join(sorted(routing['api_include'])) or '(all)'}")
+    print(f"  API exclude : {', '.join(sorted(routing['api_exclude'])) or '(none)'}")
+    print_routing_summary()
 
 
 def cmd_remove(name: str) -> None:
@@ -626,6 +715,7 @@ def print_help() -> None:
   python3 account_manager.py verify [name]      - Open Google verification link and reactivate account
   python3 account_manager.py reset [name]       - Reset cooldown for one or all accounts
   python3 account_manager.py remove <name>      - Remove account from pool
+  python3 account_manager.py route [options]    - Show or switch IDE/API account routing live
   python3 account_manager.py configure-ide      - Configure Antigravity IDE to route via proxy
   python3 account_manager.py unconfigure-ide    - Revert Antigravity IDE settings to default
 """)
@@ -658,6 +748,8 @@ if __name__ == "__main__":
         cmd_remove(sys.argv[2])
     elif cmd == "test":
         cmd_test()
+    elif cmd == "route":
+        cmd_route(sys.argv[2:])
     elif cmd == "configure-ide":
         cmd_configure_ide()
     elif cmd == "unconfigure-ide":
