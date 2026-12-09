@@ -192,6 +192,19 @@ def parse_quota_reset_delay(
     return max(30.0, raw_seconds + buffer_seconds)
 
 
+def strip_routing_prefix(req_path: str) -> tuple[str, Optional[str], Optional[frozenset[str]]]:
+    pool_match = re.match(r"^/pool/(api|ide)(/.*)$", req_path, re.IGNORECASE)
+    if pool_match:
+        return pool_match.group(2), pool_match.group(1).lower(), None
+
+    acc_match = re.match(r"^/account/([^/]+)(/.*)$", req_path)
+    if acc_match:
+        decoded_names = urllib.parse.unquote(acc_match.group(1))
+        return acc_match.group(2), None, parse_account_list(decoded_names)
+
+    return req_path, None, None
+
+
 class AccountPool:
     def __init__(self):
         self.lock = threading.Lock()
@@ -367,11 +380,14 @@ class RotatorProxyHandler(BaseHTTPRequestHandler):
         upstream_host = upstream_parsed.hostname
         upstream_port = upstream_parsed.port or (443 if upstream_parsed.scheme == "https" else 80)
 
+        req_path, path_pool, path_accounts = strip_routing_prefix(req_path)
         clean_path = req_path.split("?")[0]
         accounts = load_accounts()
         all_account_names = {a.get("name") for a in accounts if a.get("name")}
         routing = get_effective_routing()
-        is_api_generate = clean_path.lower() == "/v1internal:generatecontent"
+        use_api_pool = (path_pool == "api") or (
+            path_pool is None and clean_path.lower() == "/v1internal:generatecontent"
+        )
 
         header_include = parse_account_list(
             self.headers.get("X-Rotator-Include-Accounts", "")
@@ -380,9 +396,12 @@ class RotatorProxyHandler(BaseHTTPRequestHandler):
         if header_include:
             include_accounts = set(header_include)
             excluded_accounts = set(parse_account_list(self.headers.get("X-Rotator-Exclude-Accounts", "")))
+        elif path_accounts:
+            include_accounts = set(path_accounts)
+            excluded_accounts = set(parse_account_list(self.headers.get("X-Rotator-Exclude-Accounts", "")))
         else:
-            include_accounts = set(routing["api_include"] if is_api_generate else routing["ide_include"])
-            excluded_accounts = set(routing["api_exclude"] if is_api_generate else routing["ide_exclude"])
+            include_accounts = set(routing["api_include"] if use_api_pool else routing["ide_include"])
+            excluded_accounts = set(routing["api_exclude"] if use_api_pool else routing["ide_exclude"])
             excluded_accounts.update(parse_account_list(self.headers.get("X-Rotator-Exclude-Accounts", "")))
         if include_accounts:
             excluded_accounts.update(all_account_names - include_accounts)
