@@ -319,6 +319,61 @@ class AccountPool:
 pool = AccountPool()
 
 
+def build_rotator_status_payload() -> dict:
+    """Return local-only pool readiness summary without exposing credentials or tokens."""
+    accounts = load_accounts()
+    routing = get_effective_routing()
+    now = time.time()
+
+    def _summarize(include_set: frozenset[str], exclude_set: frozenset[str]) -> dict:
+        pool_accounts = []
+        for acc in accounts:
+            name = acc.get("name")
+            if not name:
+                continue
+            if include_set and name not in include_set:
+                continue
+            if name in exclude_set:
+                continue
+            pool_accounts.append(acc)
+
+        ready = []
+        verify = []
+        cooldown = []
+        earliest_wait: Optional[int] = None
+
+        for acc in pool_accounts:
+            name = acc.get("name", "")
+            cd_until = float(acc.get("cooldown_until", 0) or 0)
+            is_verify = acc.get("cooldown_reason") == "verification" or bool(acc.get("validation_url"))
+            if is_verify:
+                verify.append(name)
+            elif cd_until > now:
+                rem = max(1, int(round(cd_until - now)))
+                cooldown.append({"name": name, "remaining_seconds": rem})
+                if earliest_wait is None or rem < earliest_wait:
+                    earliest_wait = rem
+            else:
+                ready.append(name)
+
+        return {
+            "accounts": [a.get("name") for a in pool_accounts],
+            "ready": ready,
+            "ready_count": len(ready),
+            "verify": verify,
+            "cooldown": cooldown,
+            "earliest_ready_in": 0 if ready else earliest_wait,
+        }
+
+    return {
+        "ok": True,
+        "pools": {
+            "api": _summarize(routing["api_include"], routing["api_exclude"]),
+            "ide": _summarize(routing["ide_include"], routing["ide_exclude"]),
+        },
+    }
+
+
 class RotatorProxyHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -326,7 +381,20 @@ class RotatorProxyHandler(BaseHTTPRequestHandler):
         self._handle_request("HEAD")
 
     def do_GET(self):
+        if self.path.split("?")[0] == "/_rotator/status":
+            self._handle_local_status()
+            return
         self._handle_request("GET")
+
+    def _handle_local_status(self):
+        payload = json.dumps(build_rotator_status_payload()).encode("utf-8")
+        self.send_response(200, "OK")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(payload)
 
     def do_POST(self):
         self._handle_request("POST")
