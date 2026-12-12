@@ -529,9 +529,11 @@ class RotatorProxyHandler(BaseHTTPRequestHandler):
                 notify_msg = ""
 
                 if resp.status == 429:
-                    should_rotate = True
-                    cooldown_reason = "HTTP 429 quota exceeded"
-                    notify_msg = f"Quota exceeded for '{acc_name}'. Switched to next account."
+                    is_generation_endpoint = "generatecontent" in clean_path.lower()
+                    if is_generation_endpoint:
+                        should_rotate = True
+                        cooldown_reason = "HTTP 429 quota exceeded"
+                        notify_msg = f"Quota exceeded for '{acc_name}'. Switched to next account."
                 elif resp.status == 401:
                     should_rotate = True
                     cooldown_reason = "HTTP 401 unauthenticated"
